@@ -186,6 +186,8 @@ SIGNUP_RATE_LIMIT_PER_IP = 5
 # Shared username/email availability checks per minute.
 AVAILABILITY_RATE_LIMIT_PER_IP = 30
 AVAILABILITY_RATE_LIMIT_PER_CLIENT = 300
+# User lookups per minute an OAuth client may make through /api/users/<id>
+USERS_READ_RATE_LIMIT_PER_CLIENT = 600
 # Accounts an OAuth client may provision per day through /oauth2/registration-requests
 REGISTRATION_REQUEST_RATE_LIMIT_PER_CLIENT = 100
 REMEMBER_COOKIE_DURATION = timedelta(days=365)

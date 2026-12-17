@@ -341,6 +341,8 @@ def _register_web_blueprints(app):
     app.register_blueprint(api_index_bp, url_prefix='/api')
     from metabrainz.api.views.musicbrainz import api_musicbrainz_bp
     app.register_blueprint(api_musicbrainz_bp, url_prefix='/api/musicbrainz')
+    from metabrainz.api.views.users import api_users_bp
+    app.register_blueprint(api_users_bp, url_prefix='/api/users')
 
 
 def _register_oauth_blueprints(app):

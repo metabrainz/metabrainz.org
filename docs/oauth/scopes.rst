@@ -122,6 +122,23 @@ Synapse
        **Restricted**, see below.
      - *View and manage your notifications and how you receive them.*
 
+MetaBrainz
+^^^^^^^^^^
+
+.. list-table::
+   :header-rows: 1
+   :widths: 30 40 30
+
+   * - Scope
+     - Grants access to
+     - Shown to the user as
+   * - ``metabrainz:users:read``
+     - Look up any user's account details, including their confirmed email
+       address, with the :ref:`user lookup endpoint
+       <oauth/client-credentials-grant:user lookup>`. Only accepted on tokens
+       issued by the :doc:`client-credentials-grant`. **Restricted**, see below.
+     - *Read any user's account details.*
+
 Restricted scopes
 -----------------
 
