@@ -99,6 +99,8 @@ function SupporterProfile({ user, csrf_token }: ProfileProps) {
     token,
   } = supporter!;
   const [currentToken, setCurrentToken] = useState(token);
+  const [tokenVisible, setTokenVisible] = useState(false);
+  const [tokenCopied, setTokenCopied] = useState(false);
   // eslint-disable-next-line jsx-a11y/anchor-has-content
   const contactLink = <a href="/contact" />;
 
@@ -124,9 +126,23 @@ function SupporterProfile({ user, csrf_token }: ProfileProps) {
       } else {
         const data = await response.json();
         setCurrentToken(data.token);
+        setTokenCopied(false);
       }
     }
   }, [currentToken, t]);
+
+  const copyToken = useCallback(async () => {
+    try {
+      await navigator.clipboard.writeText(currentToken!);
+      setTokenCopied(true);
+    } catch {
+      window.alert(t("Failed to copy the access token!"));
+    }
+  }, [currentToken, t]);
+
+  const displayedToken = tokenVisible
+    ? currentToken
+    : "*".repeat(currentToken?.length ?? 0);
 
   let applicationState;
   if (state === "rejected") {
@@ -470,8 +486,26 @@ function SupporterProfile({ user, csrf_token }: ProfileProps) {
                     marginBottom: "1rem",
                   }}
                 >
-                  {currentToken || t("[ no valid token currently ]")}
+                  {displayedToken || t("[ no valid token currently ]")}
                 </div>
+                {currentToken && (
+                  <>
+                    <button
+                      className="btn btn-default"
+                      type="button"
+                      onClick={() => setTokenVisible((prev) => !prev)}
+                    >
+                      {tokenVisible ? t("Hide Token") : t("Show Token")}
+                    </button>{" "}
+                    <button
+                      className="btn btn-default"
+                      type="button"
+                      onClick={copyToken}
+                    >
+                      {tokenCopied ? t("Copied!") : t("Copy Token")}
+                    </button>{" "}
+                  </>
+                )}
                 <button
                   className="btn btn-default"
                   type="button"
