@@ -23,7 +23,13 @@ class BasePaymentForm(FlaskForm):
 class DonationForm(BasePaymentForm):
     editor = StringField(default="", filters=[lambda value: (value or "").strip()])  # MusicBrainz username
     can_contact = BooleanField()
-    anonymous = BooleanField()
+    anonymous = RadioField(
+        choices=[
+            ("yes", lazy_gettext("Anonymous")),
+            ("no", lazy_gettext("Show my full name")),
+        ],
+        validators=[DataRequired(lazy_gettext("Choose how we should list your donation."))],
+    )
 
 
 class PaymentForm(BasePaymentForm):

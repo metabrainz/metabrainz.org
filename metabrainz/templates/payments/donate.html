@@ -84,15 +84,28 @@
               </label>
             </div>
           </div>
-          <div class="col-sm-offset-3 col-sm-6">
-            <div class="checkbox">
-              <label>
-                {{ form.anonymous(id="anonymous-flag") | safe }}
-                {{ _('I would like this donation to be anonymous') }}
-                <br /><small>{{ _('Your name and username won\'t appear in the donors list') }}</small>
-              </label>
-            </div>
-          </div>
+        </div>
+
+        <div class="form-group">
+          <fieldset class="col-sm-offset-3 col-sm-6">
+            <legend>{{ _('How should we list your donation?') }}</legend>
+            {% for choice in form.anonymous %}
+              <div class="radio">
+                <label for="{{ choice.id }}">
+                  {{ choice(required=True, aria_describedby=choice.id ~ '-description') }}
+                  <strong>{{ choice.label.text }}</strong>
+                </label>
+                <p id="{{ choice.id }}-description" class="help-block">
+                  {% if choice.data == 'yes' %}
+                    {{ _('Hide my name and username from the public donors list.') }}
+                  {% else %}
+                    {{ _('Publish my full billing name and my MusicBrainz username, if provided, in the public donors list.') }}
+                  {% endif %}
+                </p>
+              </div>
+            {% endfor %}
+            <p class="help-block">{{ _('The donation date and amount will be public for either choice.') }}</p>
+          </fieldset>
         </div>
 
         <div id="buttons" class="form-group">
@@ -110,15 +123,8 @@
 
     <p>
       <small>
-        {{ _('Your billing name and (if provided) your username will be listed
-        in our donors list unless you make your donation anonymous.') }}
-      </small>
-    </p>
-
-    <p>
-      <small>
-        {{ _('The personal information provided to the MetaBrainz Foundation during the
-        donation process will not be shared with anyone. For more information,
+        {{ _('Your name and username will appear in the public donors list only if you choose
+        "Show my full name". For more information about how we handle your personal information,
         please take a look at our <a href="%(privacy_policy_url)s">
         privacy policy</a>.', privacy_policy_url=url_for('index.privacy_policy')) }}
       </small>
@@ -272,14 +278,23 @@
 
       // Stripe
       buttons.stripe.on('click', function(e) {
-        setButtonsState(false);
         e.preventDefault();
+        // JavaScript submission bypasses automatic browser validation. Check validity manually
+        if (!form[0].reportValidity()) {
+          return;
+        }
+        setButtonsState(false);
         form.attr("action", "{{ url_for('payments_stripe.pay', donation=True) }}");
         form.submit();
       });
 
       // PayPal
       buttons.paypal.on('click', function(e) {
+        e.preventDefault();
+        // JavaScript submission bypasses automatic browser validation. Check validity manually
+        if (!form[0].reportValidity()) {
+          return;
+        }
         setButtonsState(false);
         {% if config.PAYMENT_PRODUCTION %}
           form.attr("action", "https://www.paypal.com/cgi-bin/webscr");
@@ -326,8 +341,7 @@
         $("#can-contact-flag").attr('value', 'yes'); {# Boolean values are compared to 'yes' in IPN processor. #}
 
         $('<input>').attr({type: 'hidden', name: 'on1', value: 'anonymous'}).appendTo(form);
-        $("#anonymous-flag").attr('name', 'os1');
-        $("#anonymous-flag").attr('value', 'yes'); {# Boolean values are compared to 'yes' in IPN processor. #}
+        $("input:radio[name=anonymous]").attr('name', 'os1'); {# Boolean values are compared to 'yes' in IPN processor. #}
 
         form.submit();
         return false;
