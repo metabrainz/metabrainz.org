@@ -10,7 +10,13 @@ from flask import url_for
 class PaymentsViewsTestCase(FlaskTestCase):
 
     def test_donate(self):
-        self.assert200(self.client.get(url_for('payments.donate')))
+        response = self.client.get(url_for('payments.donate'))
+        self.assert200(response)
+        form = self.get_context_variable("form")
+        self.assertIsNone(form.anonymous.data)
+        for choice in form.anonymous:
+            self.assertFalse(choice.checked)
+            self.assertIn(str(choice(required=True, aria_describedby=choice.id + '-description')).encode(), response.data)
 
     def test_donate_prefills_trimmed_editor_query_param(self):
         self.assert200(self.client.get(url_for("payments.donate", editor=" tester \t")))
