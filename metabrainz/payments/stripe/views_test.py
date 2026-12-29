@@ -142,6 +142,7 @@ class StripePayViewTestCase(FlaskTestCase):
                 "amount": "100",
                 "currency": "usd",
                 "editor": " tester \t",
+                "anonymous": "no",
             },
         )
 
@@ -149,6 +150,17 @@ class StripePayViewTestCase(FlaskTestCase):
         metadata = call_kwargs["payment_intent_data"]["metadata"]
         self.assertNotIn("supporter_id", metadata)
         self.assertEqual(metadata["editor"], "tester")
+
+    @patch("stripe.checkout.Session")
+    def test_donation_requires_valid_visibility_choice(self, mock_session):
+        for choice in (None, "", "invalid"):
+            with self.subTest(choice=choice):
+                data = {"amount": "10", "currency": "usd"}
+                if choice is not None:
+                    data["anonymous"] = choice
+                response = self.client.post(url_for("payments_stripe.pay", donation=True), data=data)
+                self.assertRedirects(response, url_for("payments.error", is_donation=True))
+        mock_session.create.assert_not_called()
 
 
 class StripeWebhookViewTestCase(FlaskTestCase):

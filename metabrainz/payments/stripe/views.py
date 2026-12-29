@@ -36,7 +36,7 @@ def pay():
     }
     if is_donation:  # Using DonationForm
         charge_metadata["editor"] = form.editor.data
-        charge_metadata["anonymous"] = form.anonymous.data
+        charge_metadata["anonymous"] = form.anonymous.data == "yes"
         charge_metadata["can_contact"] = form.can_contact.data
         description = "Donation to the MetaBrainz Foundation"
     else:  # Using PaymentForm
