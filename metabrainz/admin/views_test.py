@@ -737,6 +737,71 @@ class AdminViewsTestCase(FlaskTestCase):
         self.assertIsNone(user.unconfirmed_email)
         self.assertMessageFlashed("User's email is already verified", "error")
 
+    def test_admin_unverify_email(self):
+        cases = [
+            ({}, {}, False),
+            ({"mark_bounced": "y"}, {}, True),
+            ({"mark_bounced": "on"}, {}, True),
+            ({}, {"mark_bounced": "on"}, True),
+            ({}, {"mark_bounced": "true"}, True),
+            ({}, {"mark_bounced": "1"}, True),
+            ({}, {"mark_bounced": "false"}, False),
+            ({}, {"mark_bounced": "0"}, False),
+            ({}, {"mark_bounced": "off"}, False),
+            ({}, {"mark_bounced": ""}, False),
+            ({"mark_bounced": "false"}, {"mark_bounced": "on"}, False),
+        ]
+        for body, query, mark_bounced in cases:
+            with self.subTest(body=body, query=query):
+                pending_email = "new@example.com" if mark_bounced else None
+                user = self.create_user()
+                user_id = user.id
+                user.verify_email_manually(self.admin_user, "Test setup")
+                previous_timestamp = user.last_updated
+                user.unconfirmed_email = pending_email
+                db.session.commit()
+
+                self.client.get(url_for("users-admin.details_view", id=user_id))
+                form = self.get_context_variable("unverify_email_form")
+                data = {"csrf_token": form.csrf_token.current_token}
+                data.update(body)
+                with patch.object(User, "emit_event") as emit_event:
+                    response = self.client.post(
+                        url_for("users-admin.unverify_user_email", user_id=user_id),
+                        data=data,
+                        query_string=query,
+                    )
+                    self.assertEqual(response.status_code, 302)
+                    db.session.expire_all()
+                    user = User.get(id=user_id)
+                    self.assertIsNone(user.email)
+                    self.assertIsNone(user.email_confirmed_at)
+                    self.assertEqual(user.unconfirmed_email, pending_email or "regular@example.com")
+                    self.assertGreater(user.last_updated, previous_timestamp)
+                    if mark_bounced:
+                        self.assertEqual(user.email_bounced_at, user.last_updated)
+                    else:
+                        self.assertIsNone(user.email_bounced_at)
+                    emit_event.assert_called_once_with(
+                        EVENT_USER_UPDATED,
+                        old={"email": "regular@example.com"},
+                        new={"email": None},
+                        updated_at=user.last_updated.isoformat(),
+                    )
+                log = ModerationLog.query.filter_by(user_id=user_id, action="unverify_email").one()
+                self.assertEqual(log.moderator_id, self.admin_user.id)
+                self.assertMessageFlashed(f"Email for {user.name} has been manually unverified.", "success")
+
+                # Repeating the operation must not change the pending address or timestamp.
+                with patch.object(User, "emit_event") as emit_event:
+                    self.client.post(url_for("users-admin.unverify_user_email", user_id=user_id), data=data)
+                    emit_event.assert_not_called()
+                self.assertMessageFlashed("User's email is not verified", "error")
+                db.session.delete(log)
+                ModerationLog.query.filter_by(user_id=user_id).delete()
+                db.session.delete(user)
+                db.session.commit()
+
     def _change_email_from_user_page(self, user_id, email, confirmed=False, reason=None):
         self.assert200(self.client.get(url_for("users-admin.details_view", id=user_id)))
         form = self.get_context_variable("change_email_form")
