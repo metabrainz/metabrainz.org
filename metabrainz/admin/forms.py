@@ -78,6 +78,13 @@ class VerifyEmailForm(FlaskForm):
     pass
 
 
+class UnverifyEmailForm(FlaskForm):
+    """Form for removing email verification, optionally recording a bounce."""
+    mark_bounced = BooleanField(
+        "Mark email as bounced", false_values=(False, "false", "0", "off", "")
+    )
+
+
 class ChangeEmailForm(FlaskForm):
     """Form for changing a user's email address from the admin panel.
 

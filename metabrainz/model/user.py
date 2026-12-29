@@ -29,6 +29,7 @@ class User(db.Model, UserMixin):
     email = Column(Text)
     unconfirmed_email = Column(Text)
     email_confirmed_at = Column(DateTime(timezone=True))
+    email_bounced_at = Column(DateTime(timezone=True))
 
     member_since = Column(DateTime(timezone=True), default=func.now())
     last_login_at = Column(DateTime(timezone=True), default=func.now())
@@ -260,6 +261,22 @@ class User(db.Model, UserMixin):
         self.last_updated = verified_at
 
         self.moderate(moderator, "verify_email", reason)
+
+    def unverify_email_manually(self, moderator, reason, mark_bounced=False):
+        """Manually remove verification of the user's email address."""
+        if not self.is_email_confirmed():
+            raise ValueError("User's email is not verified")
+
+        if not self.unconfirmed_email:
+            self.unconfirmed_email = self.email
+        self.email = None
+        self.email_confirmed_at = None
+        self.last_updated = datetime.now(timezone.utc)
+
+        if mark_bounced:
+            self.email_bounced_at = self.last_updated
+
+        self.moderate(moderator, "unverify_email", reason)
 
     def delete(self, moderator=None, reason=None):
         """Mark the user as deleted and store the username in old_username table.
