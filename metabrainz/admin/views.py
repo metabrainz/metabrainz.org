@@ -8,7 +8,7 @@ from sqlalchemy import case, func, or_
 from sqlalchemy.exc import IntegrityError
 
 from metabrainz.admin import AdminIndexView, AdminBaseView, forms, AdminModelView
-from metabrainz.admin.forms import VerifyEmailForm, EditUsernameForm, ModerateUserForm, DeleteUserForm, \
+from metabrainz.admin.forms import UnverifyEmailForm, VerifyEmailForm, EditUsernameForm, ModerateUserForm, DeleteUserForm, \
     DeleteSupporterForm, ChangeEmailForm, ChangeSupporterTypeForm
 from metabrainz.admin.forms import get_logo_storage_dir
 from types import SimpleNamespace
@@ -787,6 +787,7 @@ class UserModelView(AdminModelView):
             get_value=self.get_list_value,
             return_url=return_url,
             verify_email_form=verify_email_form,
+            unverify_email_form=UnverifyEmailForm(),
             edit_username_form=edit_username_form,
             moderate_user_form=moderate_user_form,
             delete_user_form=delete_user_form,
@@ -863,6 +864,45 @@ class UserModelView(AdminModelView):
             db.session.rollback()
             flash.error('An error occurred while verifying the email.')
             logging.exception(f'Error verifying email for user {user_id}:')
+
+        return redirect(url_for('.details_view', id=user_id))
+
+    @expose('/user/<int:user_id>/unverify-email', methods=['POST'])
+    def unverify_user_email(self, user_id):
+        """Unverify a user's email address manually"""
+        # Accept URL-encoded values for programmatic use, preferring body values if both are present
+        form = UnverifyEmailForm(
+            formdata=werkzeug.datastructures.CombinedMultiDict([request.form, request.args])
+        )
+        user = User.query.get_or_404(user_id)
+
+        if not form.validate_on_submit():
+            flash.error('Invalid form submission.')
+            return redirect(url_for('.details_view', id=user_id))
+
+        try:
+            old_email = user.email
+            user.unverify_email_manually(
+                current_user,
+                f"Email manually unverified by moderator {current_user.name}.",
+                mark_bounced=form.mark_bounced.data,
+            )
+            db.session.commit()
+
+            user.emit_event(
+                EVENT_USER_UPDATED,
+                old={"email": old_email},
+                new={"email": None},
+                updated_at=user.last_updated.isoformat(),
+            )
+
+            flash.success(f'Email for {user.name} has been manually unverified.')
+        except ValueError as e:
+            flash.error(str(e))
+        except Exception as e:
+            db.session.rollback()
+            flash.error('An error occurred while unverifying the email.')
+            logging.exception(f'Error unverifying email for user {user_id}:')
 
         return redirect(url_for('.details_view', id=user_id))
 

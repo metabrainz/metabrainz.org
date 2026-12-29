@@ -66,12 +66,24 @@ document.addEventListener('DOMContentLoaded', function() {
                             {% endif %}
                         {% endset %}
 
+                        {% set unverify_email_button %}
+                            <form action="{{ url_for('.unverify_user_email', user_id=model.id) }}" method="POST" class="mt-2">
+                                {{ unverify_email_form.hidden_tag() }}
+                                <label class="me-2">
+                                    {{ unverify_email_form.mark_bounced() }}
+                                    {{ unverify_email_form.mark_bounced.label.text }}
+                                </label>
+                                <button type="submit" class="btn btn-sm btn-outline-warning">Unverify Email</button>
+                            </form>
+                        {% endset %}
+
                         {% if model.email and model.unconfirmed_email %}
                         <dt class="col-sm-4">Email (Current):</dt>
                         <dd class="col-sm-8">
                             {{ model.email }}
                             <span class="badge bg-success">Confirmed</span>
                             {{ change_email_button }}
+                            {{ unverify_email_button }}
                         </dd>
                         <dt class="col-sm-4">Email (New):</dt>
                         <dd class="col-sm-8">
@@ -89,6 +101,7 @@ document.addEventListener('DOMContentLoaded', function() {
                             {{ model.email }}
                             <span class="badge bg-success">Confirmed</span>
                             {{ change_email_button }}
+                            {{ unverify_email_button }}
                         </dd>
                         {% elif model.unconfirmed_email %}
                         <dt class="col-sm-4">Email:</dt>
