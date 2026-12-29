@@ -23,7 +23,8 @@ type SignupUserProps = {
 };
 
 function looksLikeEmail(value: string | undefined): boolean {
-  return Boolean(value) && Yup.string().email().isValidSync(value);
+  const username = value?.trim();
+  return Boolean(username) && Yup.string().email().isValidSync(username);
 }
 
 function SignupUser({
@@ -57,20 +58,17 @@ function SignupUser({
               csrf_token,
             }}
             initialErrors={initial_errors}
-            initialTouched={initial_errors}
+            initialTouched={{ ...initial_errors, confirm_email_username: true }}
             validationSchema={Yup.object({
-              username: Yup.string()
-                .required(t("Username is required!"))
-                .test(
-                  "email-username-confirmed",
-                  t(
-                    "Confirm that you want to use an email as your public username."
-                  ),
-                  (value, context) =>
-                    !looksLikeEmail(value) ||
-                    context.parent.confirm_email_username
+              username: Yup.string().required(t("Username is required!")),
+              confirm_email_username: Yup.boolean().test(
+                "email-username-confirmed",
+                t(
+                  "Confirm that you want to use an email as your public username."
                 ),
-              confirm_email_username: Yup.boolean(),
+                (value, context) =>
+                  !looksLikeEmail(context.parent.username) || Boolean(value)
+              ),
               email: Yup.string()
                 .email(t("Invalid email address."))
                 .required(t("Email address is required!")),
