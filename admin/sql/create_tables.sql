@@ -8,6 +8,7 @@ CREATE TABLE "user" (
     email                   TEXT,
     unconfirmed_email       TEXT,
     email_confirmed_at      TIMESTAMP WITH TIME ZONE,
+    email_bounced_at        TIMESTAMP WITH TIME ZONE,
     member_since            TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
     last_login_at           TIMESTAMP WITH TIME ZONE,
     last_updated            TIMESTAMP WITH TIME ZONE,
