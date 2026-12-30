@@ -102,6 +102,11 @@ class Payment(db.Model):
     def __str__(self):
         return 'Payment #%s' % self.id
 
+    @property
+    def gross_amount(self):
+        """Amount that the payer was charged, i.e. before the processing fee was deducted."""
+        return self.amount + (self.fee or 0)
+
     @classmethod
     def get_by_transaction_id(cls, transaction_id):
         return cls.query.filter_by(transaction_id=str(transaction_id)).first()
@@ -324,7 +329,7 @@ class Payment(db.Model):
             send_receipt(
                 email=new_payment.email,
                 date=new_payment.payment_date,
-                amount=new_payment.amount,
+                amount=new_payment.gross_amount,
                 name='%s %s' % (new_payment.first_name, new_payment.last_name),
                 is_donation=new_payment.is_donation,
                 editor_name=new_payment.editor_name,
@@ -465,7 +470,7 @@ class Payment(db.Model):
             send_receipt(
                 email=new_donation.email,
                 date=new_donation.payment_date,
-                amount=new_donation.amount,
+                amount=new_donation.gross_amount,
                 name=new_donation.first_name,  # Last name is not used with Stripe
                 is_donation=new_donation.is_donation,
                 editor_name=new_donation.editor_name,
@@ -569,7 +574,7 @@ class PaymentAdminView(AdminModelView):
             send_receipt(
                 email=new_donation.email,
                 date=new_donation.payment_date,
-                amount=new_donation.amount,
+                amount=new_donation.gross_amount,
                 name='%s %s' % (new_donation.first_name, new_donation.last_name),
                 is_donation=new_donation.is_donation,
                 editor_name=new_donation.editor_name,
