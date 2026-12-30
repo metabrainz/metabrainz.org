@@ -1,4 +1,5 @@
 import copy
+from decimal import Decimal
 from unittest.mock import patch
 
 from flask import current_app
@@ -30,6 +31,11 @@ class PaymentModelGeneralTestCase(FlaskTestCase):
 
         bad_result = Payment.get_by_transaction_id("MISSING")
         self.assertIsNone(bad_result)
+
+    def test_gross_amount(self):
+        self.assertEqual(Payment(amount=Decimal("41.50"), fee=Decimal("1.00")).gross_amount, Decimal("42.50"))
+        # The fee is optional, e.g. for checks
+        self.assertEqual(Payment(amount=Decimal("42.50")).gross_amount, Decimal("42.50"))
 
 
 class PaymentModelPayPalTestCase(FlaskTestCase):
@@ -90,6 +96,16 @@ class PaymentModelPayPalTestCase(FlaskTestCase):
         Payment.process_paypal_ipn(super_bad_form)
         # There should still be one recorded donation
         self.assertEqual(len(Payment.query.all()), 1)
+
+    @patch("metabrainz.model.payment.send_receipt")
+    def test_receipt_shows_gross_amount(self, mock_send_receipt):
+        Payment.process_paypal_ipn(self.base_form)
+
+        payment = Payment.query.one()
+        self.assertEqual(payment.amount, Decimal("41.50"))
+        self.assertEqual(payment.fee, Decimal("1.00"))
+        mock_send_receipt.assert_called_once()
+        self.assertEqual(mock_send_receipt.call_args.kwargs["amount"], Decimal("42.50"))
 
     def test_currency_case(self):
         """Try with different letter cases in the currency value."""
@@ -463,6 +479,18 @@ class PaymentModelStripeTestCase(FlaskTestCase):
         session = self.session_without_metadata.copy()
         Payment.log_one_time_charge("usd", session)
         self.assertEqual(len(Payment.query.all()), 1)
+
+    @patch("metabrainz.model.payment.send_receipt")
+    @patch("stripe.PaymentIntent")
+    def test_receipt_shows_gross_amount(self, mock_stripe, mock_send_receipt):
+        mock_stripe.retrieve.return_value = self.stripe_payment_intent()
+        Payment.log_one_time_charge("usd", self.session_without_metadata)
+
+        payment = Payment.query.one()
+        self.assertEqual(payment.amount, Decimal("48.25"))
+        self.assertEqual(payment.fee, Decimal("1.75"))
+        mock_send_receipt.assert_called_once()
+        self.assertEqual(mock_send_receipt.call_args.kwargs["amount"], Decimal("50.00"))
 
     @patch("stripe.PaymentIntent")
     def test_log_stripe_charge_accepts_lowercase_boolean_metadata(self, mock_stripe):
