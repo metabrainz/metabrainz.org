@@ -291,6 +291,12 @@ class AdminViewsTestCase(FlaskTestCase):
         self.assertIsNone(supporter.user.email)
         self.assertEqual(supporter.user.unconfirmed_email, "regular@example.com")
 
+    def test_supporter_pages_return_404_for_missing_supporter(self):
+        for endpoint in ("supportersview.details", "supportersview.edit"):
+            with self.subTest(endpoint=endpoint):
+                response = self.client.get(url_for(endpoint, supporter_id=999999))
+                self.assert404(response)
+
     def _change_supporter_type(self, supporter, target_type):
         response = self.client.get(url_for("supportersview.details", supporter_id=supporter.id))
         self.assert200(response)

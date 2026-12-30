@@ -236,7 +236,7 @@ class SupportersView(AdminBaseView):
 
     @expose('/<int:supporter_id>')
     def details(self, supporter_id):
-        supporter = Supporter.get(id=supporter_id)
+        supporter = Supporter.query.get_or_404(supporter_id)
         active_tokens = Token.get_all(owner_id=supporter.id, is_active=True)
         target_type = "non-commercial" if supporter.is_commercial else "commercial"
         return self.render(
@@ -299,7 +299,7 @@ class SupportersView(AdminBaseView):
 
     @expose('/<int:supporter_id>/edit', methods=('GET', 'POST'))
     def edit(self, supporter_id):
-        supporter = Supporter.get(id=supporter_id)
+        supporter = Supporter.query.get_or_404(supporter_id)
 
         form = forms.SupporterEditForm(defaults={
             'username': supporter.user.name,
