@@ -132,11 +132,13 @@ export type AuthCardTextInputProps = JSX.IntrinsicElements["input"] &
     optionalInputButton?: JSX.Element;
     inputRef?: React.RefObject<HTMLInputElement | null>;
     horizontal?: boolean;
+    labelLinkAfterInput?: boolean;
   };
 
 export function AuthCardTextInput({
   label,
   labelLink,
+  labelLinkAfterInput = false,
   children,
   inputRef,
   horizontal = false,
@@ -146,6 +148,8 @@ export function AuthCardTextInput({
   const hasError = meta.touched && meta.error;
   const { optionalInputButton, ...otherProps } = props;
   delete otherProps.validate;
+  const linkAfterInput =
+    Boolean(labelLink) && labelLinkAfterInput && !horizontal;
   const labelElement = (
     <label
       className={`${horizontal ? "col-sm-4 " : ""}control-label`}
@@ -167,8 +171,12 @@ export function AuthCardTextInput({
     </div>
   );
   return (
-    <div className={`form-group ${hasError ? "has-error" : ""}`}>
-      {labelLink ? (
+    <div
+      className={`form-group ${hasError ? "has-error" : ""}${
+        linkAfterInput ? " has-label-link-after" : ""
+      }`}
+    >
+      {labelLink && !linkAfterInput ? (
         <div className="label-with-link">
           {labelElement}
           {labelLink}
@@ -182,6 +190,7 @@ export function AuthCardTextInput({
       ) : (
         inputElement
       )}
+      {linkAfterInput ? labelLink : null}
       {hasError ? (
         <div
           className={`${

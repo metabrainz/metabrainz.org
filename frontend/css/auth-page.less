@@ -17,10 +17,23 @@
       flex-shrink: 0;
     }
   }
-  .login-help-links {
+  .form-group.has-label-link-after {
     display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
     justify-content: space-between;
-    margin-bottom: 15px;
+    > label {
+      order: 1;
+      flex: 1 1 auto;
+    }
+    > .form-label-link {
+      order: 2;
+      flex: 0 0 auto;
+    }
+    > :not(label):not(.form-label-link) {
+      order: 3;
+      flex: 0 0 100%;
+    }
   }
   .form-label-link {
     text-align: right;
