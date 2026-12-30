@@ -66,6 +66,7 @@ function LoginUser({
                       {t("Forgot your password?")}
                     </a>
                   }
+                  labelLinkAfterInput
                   name="password"
                   id="password"
                   required
