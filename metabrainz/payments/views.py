@@ -20,6 +20,7 @@ from werkzeug.exceptions import BadRequest
 from metabrainz.utils import get_int_query_param
 
 payments_bp = Blueprint('payments', __name__)
+CHECK_EDITOR_TIMEOUT = 5
 
 
 @payments_bp.route('/donate')
@@ -136,17 +137,33 @@ def check_editor():
     if editor is None:
         return jsonify({'error': 'Editor not specified.'}), 400
     editor = editor.strip()
+    if not editor:
+        return jsonify({'editor': editor, 'found': False})
 
     try:
-        resp = requests.get(current_app.config['MUSICBRAINZ_BASE_URL'] +
-                            'ws/js/editor/?q=' + editor).json()
-    except RequestException as e:
-        return jsonify({'error': e})
+        response = requests.get(
+            current_app.config['MUSICBRAINZ_BASE_URL'] + 'ws/js/editor/',
+            params={'q': editor},
+            timeout=CHECK_EDITOR_TIMEOUT,
+        )
+        response.raise_for_status()
+        resp = response.json()
+    except (RequestException, ValueError) as exc:
+        current_app.logger.warning('MusicBrainz editor lookup failed: %s', exc)
+        return jsonify({'error': 'MusicBrainz is unavailable.'}), 503
+
+    if not isinstance(resp, list):
+        current_app.logger.warning(
+            'Unexpected MusicBrainz editor lookup response type: %s',
+            type(resp).__name__,
+        )
+        return jsonify({'error': 'MusicBrainz is unavailable.'}), 503
 
     found = False
     for item in resp:
-        if 'name' in item:
-            if item['name'].lower() == editor.lower():
+        if isinstance(item, dict):
+            name = item.get('name')
+            if isinstance(name, str) and name.lower() == editor.lower():
                 found = True
                 break
 

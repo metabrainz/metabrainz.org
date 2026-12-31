@@ -68,9 +68,11 @@
           </div>
         </div>
 
-        <div id="input-editor-fg" class="form-group">
+        <div id="input-editor-fg" class="form-group has-feedback">
           <div class="col-sm-offset-3 col-sm-6">
-            {{ form.editor(id="input-editor", class="form-control", placeholder=_('MusicBrainz username'), data_toggle="tooltip", data_placement="bottom") | safe }}
+            {{ form.editor(id="input-editor", class="form-control", placeholder=_('MusicBrainz username'), aria_describedby="input-editor-help", data_check_url=url_for('payments.check_editor')) | safe }}
+            <span id="input-editor-icon" class="glyphicon form-control-feedback" aria-hidden="true"></span>
+            <span id="input-editor-help" class="help-block" aria-live="polite">{{ _('Enter your MusicBrainz username to have Picard/MusicBrainz stop nagging you') }}</span>
           </div>
         </div>
 
@@ -226,60 +228,136 @@
       ///////////////
       var editor = $("#input-editor");
       var editorFormGroup = $("#input-editor-fg");
+      var editorHelp = $("#input-editor-help");
+      var editorIcon = $("#input-editor-icon");
 
-      function setEditorTooltip(text, state) {
-        editor.tooltip('destroy');
-        editor.tooltip({title: text});
-        editorFormGroup.removeClass(function (index, css) {
-          return (css.match(/(^|\s)has-\S+/g) || []).join(' ');
-        });
-        if (editor !== null) {
-          editorFormGroup.addClass('has-' + state);
+      var EDITOR_HINT_MESSAGE = editorHelp.text();
+      var EDITOR_BLOCKED_MESSAGE = {{ _('Please correct or remove the MusicBrainz username to continue.')|tojson }};
+      var EDITOR_STATE_MESSAGES = {
+        checking: {{ _('Checking username…')|tojson }},
+        found: {{ _('Your donation will be associated with this account.')|tojson }},
+        notFound: {{ _("We can't find this account. Please, make sure it's correct")|tojson }},
+        unavailable: {{ (_('MusicBrainz is currently unavailable.') ~ ' ' ~ _('Please, make sure that your username is correct.'))|tojson }}
+      };
+      var EDITOR_STATE_CLASSES = {
+        found: 'has-success',
+        notFound: 'has-error',
+        unavailable: 'has-warning'
+      };
+      var EDITOR_STATE_ICONS = {
+        found: 'glyphicon-ok',
+        notFound: 'glyphicon-remove',
+        unavailable: 'glyphicon-warning-sign'
+      };
+
+      var editorState = 'empty'; // empty | unchecked | checking | found | notFound | unavailable
+      var checkSeq = 0;
+      var currentCheck = null;
+      var checkedValue = null;
+      var pendingSubmit = null;
+
+      function renderEditorState(state) {
+        editorState = state;
+        editorFormGroup.removeClass('has-success has-error has-warning');
+        editorIcon.removeClass('glyphicon-ok glyphicon-remove glyphicon-warning-sign');
+        if (EDITOR_STATE_CLASSES[state]) {
+          editorFormGroup.addClass(EDITOR_STATE_CLASSES[state]);
+          editorIcon.addClass(EDITOR_STATE_ICONS[state]);
         }
+        var nextMessage = EDITOR_STATE_MESSAGES[state] || EDITOR_HINT_MESSAGE;
+        if (editorHelp.text() !== nextMessage) {
+          editorHelp.text(nextMessage);
+        }
+        editor.attr('aria-invalid', state === 'notFound' ? 'true' : 'false');
+        editor[0].setCustomValidity(state === 'notFound' ? EDITOR_BLOCKED_MESSAGE : '');
       }
 
-      var defaultEditorTooltipText = "{{ _('Enter your MusicBrainz username to have Picard/MusicBrainz stop nagging you') }}";
-      setEditorTooltip(defaultEditorTooltipText, null);
-
-      editor.on('input', function () { setEditorTooltip(defaultEditorTooltipText, null); });
-      editor.change(function () {
-        var value = editor.val();
-        if (value.length == 0) {
-          setEditorTooltip(defaultEditorTooltipText, null);
-        } else {
-          $.ajax({
-            url: "{{ url_for('payments.check_editor') }}",
-            data: {q: value},
-            dataType: "json",
-            success: function (response) {
-              if (response.error) {
-                setEditorTooltip("{{ _('MusicBrainz is currently unavailable.') }} " +
-                "{{ _('Please, make sure that your username is correct.') }}", 'warning');
-              } else if (response.found == true && response.editor == value) {
-                setEditorTooltip("{{ _('Your donation will be associated with this account.') }}", 'success');
-              } else {
-                setEditorTooltip("{{ _('We can\'t find this account. Please, make sure it\'s correct') }}", 'error');
-              }
-            }
-          });
+      function checkEditor() {
+        var value = editor.val().trim();
+        if (currentCheck && value === checkedValue) {
+          return currentCheck;
         }
+        var seq = ++checkSeq;
+        checkedValue = value;
+        if (!value) {
+          renderEditorState('empty');
+          currentCheck = $.when();
+          return currentCheck;
+        }
+        renderEditorState('checking');
+        currentCheck = $.ajax({
+          url: editor.data('check-url'),
+          data: {q: value},
+          dataType: 'json',
+          timeout: 10000
+        }).then(
+          function (response) {
+            if (seq === checkSeq) {
+              renderEditorState(
+                response && response.found === true && response.editor === value ? 'found' : 'notFound'
+              );
+            }
+          },
+          function () {
+            if (seq === checkSeq) {
+              renderEditorState('unavailable');
+            }
+          }
+        );
+        return currentCheck;
+      }
+
+      editor.on('input', function () {
+        ++checkSeq;
+        currentCheck = null;
+        pendingSubmit = null;
+        renderEditorState(editor.val().trim() ? 'unchecked' : 'empty');
       });
+
+      editor.on('change', checkEditor);
+
+      renderEditorState('empty');
+      if (editor.val().trim()) {
+        checkEditor();
+      }
 
 
       ///////////
       // PAYMENTS
       ///////////
 
+      function withValidEditor(proceed) {
+        var token = {};
+        pendingSubmit = token;
+        checkEditor().then(function () {
+          if (pendingSubmit !== token || buttons.stripe.is(':disabled')) {
+            return;
+          }
+          pendingSubmit = null;
+          if (!form[0].reportValidity()) {
+            return;
+          }
+          if (editorState === 'empty' || editorState === 'found' || editorState === 'unavailable') {
+            editor.val(editor.val().trim());
+            proceed();
+          }
+        });
+      }
+
       // Stripe
-      buttons.stripe.on('click', function(e) {
+      function submitToStripe() {
         setButtonsState(false);
-        e.preventDefault();
         form.attr("action", "{{ url_for('payments_stripe.pay', donation=True) }}");
         form.submit();
+      }
+
+      buttons.stripe.on('click', function(e) {
+        e.preventDefault();
+        withValidEditor(submitToStripe);
       });
 
       // PayPal
-      buttons.paypal.on('click', function(e) {
+      function submitToPayPal() {
         setButtonsState(false);
         {% if config.PAYMENT_PRODUCTION %}
           form.attr("action", "https://www.paypal.com/cgi-bin/webscr");
@@ -330,6 +408,11 @@
         $("#anonymous-flag").attr('value', 'yes'); {# Boolean values are compared to 'yes' in IPN processor. #}
 
         form.submit();
+      }
+
+      buttons.paypal.on('click', function(e) {
+        e.preventDefault();
+        withValidEditor(submitToPayPal);
         return false;
       });
 
