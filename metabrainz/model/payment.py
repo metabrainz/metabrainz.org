@@ -1,15 +1,19 @@
 from __future__ import division
 
-from sqlalchemy import exists, text
+from sqlalchemy import and_, case, exists, text
 
 from metabrainz.model import db, Supporter
 from metabrainz.model.user import User
 from metabrainz.payments import Currency, SUPPORTED_CURRENCIES
+from metabrainz.payments.forms import DONOR_VISIBILITY_CHOICES
 from metabrainz.payments.receipts import send_receipt
 from metabrainz.admin import AdminModelView
 from sqlalchemy.sql import func, desc
-from flask import current_app
+from flask import current_app, request
 from datetime import datetime
+from werkzeug.datastructures import MultiDict
+from wtforms import SelectField
+from wtforms.validators import Optional, ValidationError
 import stripe
 import logging
 
@@ -18,6 +22,7 @@ PAYMENT_METHOD_STRIPE = 'stripe'
 PAYMENT_METHOD_PAYPAL = 'paypal'
 PAYMENT_METHOD_WEPAY = 'wepay'  # no longer supported
 PAYMENT_METHOD_CHECK = 'check'
+PAYPAL_USERNAME_PREFIX = "username-only-"
 
 
 class StripeChargeNotReadyError(Exception):
@@ -52,6 +57,12 @@ def _stripe_metadata_bool(metadata, key):
 
 class Payment(db.Model):
     __tablename__ = 'payment'
+    __table_args__ = (
+        db.CheckConstraint(
+            "NOT show_username_only OR (is_donation IS TRUE AND anonymous IS TRUE)",
+            name="payment_username_only_check",
+        ),
+    )
 
     id = db.Column(db.Integer, primary_key=True)
 
@@ -71,6 +82,7 @@ class Payment(db.Model):
     editor_id = db.Column(db.Integer)  # MusicBrainz row id
     can_contact = db.Column(db.Boolean)
     anonymous = db.Column(db.Boolean)
+    show_username_only = db.Column(db.Boolean, nullable=False, server_default=db.false())
 
     # Organization-specific columns
     invoice_number = db.Column(db.Integer)
@@ -102,6 +114,19 @@ class Payment(db.Model):
     def __str__(self):
         return 'Payment #%s' % self.id
 
+    @property
+    def visibility(self):
+        if self.show_username_only:
+            return "username"
+        return "anonymous" if self.anonymous else "public"
+
+    @visibility.setter
+    def visibility(self, value):
+        # An unrelated edit must not turn a historical NULL into explicit consent.
+        if self.id is None or value != self.visibility:
+            self.anonymous = value != "public"
+            self.show_username_only = value == "username"
+
     @classmethod
     def get_by_transaction_id(cls, transaction_id):
         return cls.query.filter_by(transaction_id=str(transaction_id)).first()
@@ -121,7 +146,11 @@ class Payment(db.Model):
                 "SELECT ((amount + COALESCE(fee, 0)) * :days_per_dollar) - "
                 "((extract(epoch from now()) - extract(epoch from payment_date)) / 86400) as nag "
                 "FROM payment "
-                "WHERE lower(editor_name) = lower(:editor) "
+                # Credit follows the account regardless of visibility. Only legacy
+                # gifts without an account can fall back to the stored name.
+                "WHERE editor_id = ("
+                '       SELECT id FROM "user" WHERE id > 0 AND NOT deleted AND lower(name) = lower(:editor)'
+                "   ) OR (editor_id IS NULL AND NOT show_username_only AND lower(editor_name) = lower(:editor)) "
                 "ORDER BY nag DESC "
                 "LIMIT 1"
             ),
@@ -136,70 +165,80 @@ class Payment(db.Model):
             return 1, result[0]
 
     @classmethod
+    def _public_donations(cls):
+        """Remove private fields before either listing can render or aggregate them."""
+        # Legacy NULL flags mean named by date, but are excluded from totals.
+        named = cls.anonymous.is_not(True)
+        return db.session.query(
+            cls.id, cls.payment_date, cls.amount, cls.fee, cls.currency, cls.anonymous,
+            case((named, cls.first_name)).label("first_name"),
+            case((named, cls.last_name)).label("last_name"),
+            case((named, cls.editor_name), else_=User.name).label("editor_name"),
+            User.id.label("public_editor_id"),
+        ).select_from(cls).outerjoin(User, and_(
+            cls.show_username_only.is_(True),
+            User.id == cls.editor_id,
+            User.id > 0,
+            User.deleted.is_(False),
+            User.name != "",
+            func.lower(User.name) == func.lower(cls.editor_name),
+        )).filter(cls.is_donation.is_(True))
+
+    @classmethod
     def get_recent_donations(cls, limit=None, offset=None):
-        """Getter for most recent donations.
-
-        Args:
-            limit: Maximum number of donations to be returned.
-            offset: Offset of the result.
-
-        Returns:
-            Tuple with two items. First is total number if donations. Second
-            is a list of donations sorted by payment_date with a specified offset.
-        """
-        query = cls.query.order_by(cls.payment_date.desc())
-        query = query.filter(cls.is_donation == True)
-        count = query.count()  # Total count should be calculated before limits
-        if limit is not None:
-            query = query.limit(limit)
-        if offset is not None:
-            query = query.offset(offset)
-        return count, query.all()
+        """Return the donation count and a page of public rows, newest first."""
+        query = cls._public_donations()
+        count = query.count()
+        query = query.order_by(cls.payment_date.desc(), cls.id.desc())
+        return count, query.limit(limit).offset(offset).all()
 
     @classmethod
     def get_biggest_donations(cls, limit=None, offset=None):
-        """Getter for biggest donations.
-
-        Donations from the same person are grouped.
-
-        Args:
-            limit: Maximum number of donations to be returned.
-            offset: Offset of the result.
-
-        Returns:
-            Tuple with two items. First is total number if donations. Second
-            is a list of donations sorted by amount with a specified offset.
-        """
+        """Return the number of public groups and a page of their net totals."""
+        donation = cls._public_donations().subquery().c
+        username_only = donation.public_editor_id.is_not(None)
+        # Keep the existing named groups. Username totals are per account and currency.
+        currency = case((username_only, donation.currency))
         query = db.session.query(
-            cls.first_name.label("first_name"),
-            cls.last_name.label("last_name"),
-            cls.editor_name.label("editor_name"),
-            func.max(cls.payment_date).label("payment_date"),
-            func.sum(cls.amount).label("amount"),
-            func.sum(cls.fee).label("fee"),
+            donation.first_name, donation.last_name, donation.editor_name,
+            donation.anonymous, donation.public_editor_id, currency.label("currency"),
+            func.max(donation.payment_date).label("payment_date"),
+            func.sum(donation.amount).label("amount"),
+            func.sum(donation.fee).label("fee"),
+        ).filter(donation.anonymous.is_(False) | username_only).group_by(
+            donation.first_name, donation.last_name, donation.editor_name,
+            donation.anonymous, donation.public_editor_id, currency,
         )
-        query = query.filter(cls.is_donation == True)
-        query = query.filter(cls.anonymous == False)
-        query = query.group_by(cls.first_name, cls.last_name, cls.editor_name)
-        query = query.order_by(desc("amount"))
-        count = query.count()  # Total count should be calculated before limits
-        if limit is not None:
-            query = query.limit(limit)
-        if offset is not None:
-            query = query.offset(offset)
-        return count, query.all()
+        count = query.count()
+        query = query.order_by(desc("amount"), func.max(donation.id).desc())
+        return count, query.limit(limit).offset(offset).all()
 
     @staticmethod
-    def get_user_id(editor_name):
-        """ Get the musicbrainz row id by given editor's name
+    def get_active_editor(editor_name):
+        """Resolve the local account using the same name comparison as MusicBrainz."""
+        user = User.get(name=editor_name, deleted=False) if editor_name else None
+        return user if user is not None and user.id > 0 else None
 
-            First try to retrieve the row id from the supporters table and then from MB database.
-        """
-        user = User.get(name=editor_name)
-        if user is not None:
-            return user.id
-        return None
+    @classmethod
+    def get_user_id(cls, editor_name):
+        user = cls.get_active_editor(editor_name)
+        return user.id if user is not None else None
 
+    def _set_donor(self, editor, anonymous, username_only=False, expected_id=None):
+        """Associate the donation only after checking the provider's privacy and identity fields."""
+        name = editor.strip() if isinstance(editor, str) else None
+        editor_id = self.get_user_id(name)
+        self.visibility = "anonymous"
+        if username_only or expected_id is not None:
+            # A renewal must still refer to the account checked at checkout.
+            # Reminder credit uses the name, so a mismatch must leave both fields unset.
+            if not (anonymous is True and username_only and editor_id and str(editor_id) == expected_id):
+                return
+            self.visibility = "username"
+        elif anonymous is False:
+            self.visibility = "public"
+        self.editor_name = name
+        self.editor_id = editor_id
 
     @classmethod
     def process_paypal_ipn(cls, form):
@@ -217,19 +256,19 @@ class Payment(db.Model):
 
         # Only processing completed donations
         if form['payment_status'] != 'Completed':
-            logging.info("PayPal: Payment is not completed: %s",form)
+            logging.info("PayPal: Payment is not completed: %s", form["payment_status"])
             return
 
         account_ids = current_app.config['PAYPAL_ACCOUNT_IDS']  # "currency => account" mapping
 
         if form['mc_currency'].lower() not in SUPPORTED_CURRENCIES:
-            logging.warning("PayPal IPN: Unsupported currency", extra={"ipn_content": form})
+            logging.warning("PayPal IPN: Unsupported currency")
             return
 
         # We shouldn't process transactions to address for payments
         # TODO: Clarify what this address is
         if form['business'] == current_app.config['PAYPAL_BUSINESS']:
-            logging.info('PayPal: Received payment to address for payments.', extra={"ipn_content": form})
+            logging.info('PayPal: Received payment to address for payments.')
             return
 
         # Checking if payment was sent to the right account depending on the currency
@@ -240,27 +279,25 @@ class Payment(db.Model):
                     "currency": form['mc_currency'],
                     "received_to_address": form['receiver_email'],
                     "expected_address": receiver_email_expected,
-                    "ipn_content": form,
                 })
         if form['receiver_email'] not in account_ids.values():
             logging.warning('PayPal: Unexpected receiver email', extra={
                 "received_to_address": form['receiver_email'],
-                "ipn_content": form,
             })
 
         if float(form['mc_gross']) < 0.50:
             # Tiny donation
-            logging.info('PayPal: Tiny donation', extra={"ipn_content": form})
+            logging.info('PayPal: Tiny donation')
             return
 
         # Checking that txn_id has not been previously processed
         if cls.get_by_transaction_id(form['txn_id']) is not None:
             logging.info('PayPal: Transaction ID has been used before', extra={
                 "transaction_id": form['txn_id'],
-                "ipn_content": form,
             })
             return
 
+        form = MultiDict(form)
         options = cls._extract_paypal_ipn_options(form)
 
         # If donation option (whether it is donation or not) is not specified, assuming
@@ -285,25 +322,34 @@ class Payment(db.Model):
         )
 
         if is_donation:
-            new_payment.editor_name = form.get('custom')
-            new_payment.editor_id = cls.get_user_id(new_payment.editor_name)
-
-            anonymous_opt = options.get("anonymous")
-            if anonymous_opt is None:
-                logging.warning("PayPal: Anonymity option is missing", extra={"ipn_content": form})
-            else:
-                new_payment.anonymous = anonymous_opt == "yes"
+            anonymous = {"yes": True, "no": False}.get(options.get("anonymous"))
+            editor = form.get("custom")
+            item_number = form.get("item_number", "")
+            if (not isinstance(item_number, str) or len(form.getlist("item_number")) > 1
+                    or len(form.getlist("custom")) > 1):
+                anonymous = None
+                editor = None
+                item_number = ""
+            # Other item numbers on older subscriptions are unrelated to privacy.
+            username_only = item_number.startswith(PAYPAL_USERNAME_PREFIX)
+            if anonymous is None:
+                # Legacy unchecked boxes can be omitted or returned as N/A.
+                logging.warning("PayPal: Missing or ambiguous donation visibility")
+            new_payment._set_donor(
+                editor, anonymous, username_only=username_only,
+                expected_id=item_number.removeprefix(PAYPAL_USERNAME_PREFIX) if username_only else None,
+            )
 
             contact_opt = options.get("contact")
             if contact_opt is None:
-                logging.warning("PayPal: Contact option is missing", extra={"ipn_content": form})
+                logging.warning("PayPal: Contact option is missing")
             else:
                 new_payment.can_contact = contact_opt == "yes"
 
         else:
             invoice_num_opt = options.get("invoice_number")
             if invoice_num_opt is None:
-                logging.warning("PayPal: Invoice number is missing from org payment", extra={"ipn_content": form})
+                logging.warning("PayPal: Invoice number is missing from org payment")
             else:
                 new_payment.invoice_number = int(invoice_num_opt)
 
@@ -311,7 +357,7 @@ class Payment(db.Model):
                 try:
                     new_payment.supporter_id = int(supporter_id)
                 except ValueError:
-                    logging.warning("PayPal: Invalid supporter_id in custom field", extra={"ipn_content": form})
+                    logging.warning("PayPal: Invalid supporter_id in custom field")
 
         db.session.add(new_payment)
         db.session.commit()
@@ -342,16 +388,18 @@ class Payment(db.Model):
         Returns:
             Dictionary that maps options (by name) to their values.
         """
+        if not isinstance(form, MultiDict):
+            form = MultiDict(form)
         options = {}
-        for option_number in range(1, 11):
-            current_key = "option_name" + str(option_number)
-            current_val = "option_selection" + str(option_number)
-            if current_key not in form:
-                continue
-            if current_val not in form:
-                logging.warning("PayPal: Value for option `{name}` is missing".format(name=current_key),
-                                extra={"ipn_content": form})
-            options[form[current_key]] = form[current_val]
+        for number in range(1, 11):
+            names = form.getlist(f"option_name{number}")
+            values = form.getlist(f"option_selection{number}")
+            for name in names:
+                # Never let an ambiguous option overwrite an earlier privacy choice.
+                if name in options or len(names) != 1 or len(values) != 1:
+                    options[name] = None
+                else:
+                    options[name] = values[0]
         return options
 
     @classmethod
@@ -438,13 +486,20 @@ class Payment(db.Model):
         )
 
         if new_donation.is_donation:
-            new_donation.can_contact = _stripe_metadata_bool(metadata, "can_contact")
-            new_donation.anonymous = _stripe_metadata_bool(metadata, "anonymous")
-
-            editor_name = stripe_get(metadata, "editor")
-            if editor_name is not None:
-                new_donation.editor_name = editor_name
-                new_donation.editor_id = cls.get_user_id(editor_name)
+            try:
+                new_donation.can_contact = _stripe_metadata_bool(metadata, "can_contact")
+            except ValueError:
+                new_donation.can_contact = False
+            try:
+                anonymous = _stripe_metadata_bool(metadata, "anonymous")
+                username_only = ("show_username_only" in metadata
+                                 and _stripe_metadata_bool(metadata, "show_username_only"))
+            except ValueError:
+                logging.warning("Stripe: Missing or invalid donation visibility")
+                anonymous, username_only = None, False
+            new_donation._set_donor(
+                stripe_get(metadata, "editor"), anonymous, username_only, stripe_get(metadata, "editor_id"),
+            )
 
         else:  # Organization payment
             invoice_number = stripe_get(metadata, "invoice_number")
@@ -474,6 +529,25 @@ class Payment(db.Model):
             logging.exception("Stripe: Error sending receipt for payment %s", new_donation.id)
 
 
+def _validate_donor_preferences(form, field):
+    if not (form.is_donation.object_data or form.is_donation.data):
+        return
+    # A memo edit from an older tab must not undo a change to credit or consent.
+    if (request.form.getlist("original_visibility") != [field.object_data]
+            or request.form.getlist("original_editor") != [form.editor_name.object_data or ""]
+            or request.form.getlist("original_can_contact") != ["yes" if form.can_contact.object_data else "no"]):
+        field.data = field.object_data
+        form.editor_name.data = form.editor_name.object_data
+        form.can_contact.data = form.can_contact.object_data
+        raise ValidationError("The donor's preferences have changed. Review the current values and save again.")
+    # WTForms otherwise takes the first of multiple values or keeps the
+    # existing choice on a stale form containing the old anonymous checkbox.
+    if field.errors or len(field.raw_data or []) != 1 or "anonymous" in request.form:
+        # A second save must not publish the first, rejected option.
+        field.data = field.object_data
+        raise ValidationError("Choose one donor list option and save again.")
+
+
 class PaymentAdminView(AdminModelView):
     column_labels = dict(
         id='ID',
@@ -489,7 +563,6 @@ class PaymentAdminView(AdminModelView):
     )
     column_descriptions = dict(
         can_contact='This donor may be contacted',
-        anonymous='This donor wishes to remain anonymous',
         amount='USD',
         fee='USD',
     )
@@ -504,6 +577,10 @@ class PaymentAdminView(AdminModelView):
         'supporter_id',
         'invoice_number',
     )
+    form_extra_fields = {
+        "visibility": SelectField("Donor's choice", choices=DONOR_VISIBILITY_CHOICES,
+                                  validators=[_validate_donor_preferences]),
+    }
     form_columns = (
         'first_name',
         'last_name',
@@ -522,7 +599,7 @@ class PaymentAdminView(AdminModelView):
         'supporter_id',
         'editor_name',
         'can_contact',
-        'anonymous',
+        'visibility',
     )
 
     can_create = False
@@ -549,7 +626,7 @@ class PaymentAdminView(AdminModelView):
         'address_country',
         'editor_name',
         'can_contact',
-        'anonymous',
+        'visibility',
         'invoice_number',
         'memo',
     )
@@ -563,6 +640,30 @@ class PaymentAdminView(AdminModelView):
     def is_visible(self):
         # Hide from menu - accessed only via edit/details links
         return False
+
+    def edit_form(self, obj=None):
+        if obj is not None and request.method == "POST":
+            # Keep the original values used by the validator current through commit.
+            db.session.refresh(obj, with_for_update=True)
+        form = super().edit_form(obj)
+        # Stripe puts the complete billing name in first_name. Editing a donor's
+        # preferences must not require splitting or changing their billing name.
+        if obj and obj.is_donation and obj.payment_method == PAYMENT_METHOD_STRIPE and not obj.last_name:
+            form.last_name.validators = [Optional()]
+            form.last_name.flags.required = False
+        return form
+
+    def on_model_change(self, form, model, is_created):
+        if not model.is_donation:
+            model.show_username_only = False
+            return
+        if (model.editor_name != form.editor_name.object_data
+                or (model.show_username_only and form.visibility.object_data != "username")):
+            model.editor_name = (model.editor_name or "").strip()
+            with db.session.no_autoflush:
+                model.editor_id = Payment.get_user_id(model.editor_name)
+            if model.show_username_only and model.editor_id is None:
+                raise ValidationError("Username-only donations require an active MusicBrainz account.")
 
     def after_model_change(self, form, new_donation, is_created):
         if is_created:

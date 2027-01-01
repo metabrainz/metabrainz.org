@@ -11,6 +11,7 @@ from metabrainz.model import db
 from metabrainz.model.moderation_log import ModerationLog
 from metabrainz.model.oauth.client import OAuth2Client, OAuth2ClientPrivilege
 from metabrainz.model.old_username import OldUsername
+from metabrainz.model.payment import Payment
 from metabrainz.model.supporter import STATE_ACTIVE, STATE_CANCELLED, STATE_CLOSED, STATE_PENDING, STATE_PRE_REVENUE, Supporter
 from metabrainz.model.token import Token
 from metabrainz.model.token_log import TokenLog
@@ -43,6 +44,184 @@ class AdminViewsTestCase(FlaskTestCase):
     def test_index_as_admin(self):
         self._login_admin()
         self.assert200(self.client.get(url_for('main_admin.index')))
+
+    def _donation_edit_data(self, payment, response=None):
+        url = url_for("payment_model.edit_view", id=payment.id)
+        if response is None:
+            response = self.client.get(url)
+        self.assert200(response)
+        form = self.get_context_variable("form")
+        contact = "yes" if form.can_contact.object_data else "no"
+        self.assertIn(f'name="original_can_contact" value="{contact}"', response.text)
+        data = dict(csrf_token=form.csrf_token.current_token, first_name=payment.first_name,
+                    last_name=payment.last_name, email=payment.email, amount=str(payment.amount),
+                    payment_date=form.payment_date._value(), is_donation="y", editor_name=form.editor_name.data,
+                    original_visibility=form.visibility.object_data, original_editor=form.editor_name.object_data or "",
+                    original_can_contact=contact, visibility=form.visibility.data, memo="Edited memo")
+        if form.can_contact.data:
+            data["can_contact"] = "y"
+        return url, data
+
+    def _edit_donation(self, payment, **edits):
+        url, data = self._donation_edit_data(payment)
+        self.assertStatus(self.client.post(url, data={**data, **edits}), 302)
+        db.session.refresh(payment)
+
+    def test_payment_edit_rejects_ambiguous_visibility(self):
+        payment = Payment(first_name="Private", last_name="Donor", email="test@example.org", amount=12,
+                          is_donation=True, anonymous=True, show_username_only=True,
+                          editor_id=self.admin_user.id, editor_name=self.admin_user.name)
+        db.session.add(payment)
+        db.session.commit()
+        for choices in (["public", "anonymous"], ["anonymous", "public"], ["public", "public"], ["invalid"], []):
+            with self.subTest(choices=choices):
+                url, data = self._donation_edit_data(payment)
+                data["visibility"] = choices
+                response = self.client.post(url, data=data)
+                self.assert200(response)
+                field = self.get_context_variable("form").visibility
+                self.assertTrue(field.errors)
+                self.assertEqual(field.data, "username")
+                db.session.refresh(payment)
+                self.assertEqual(payment.visibility, "username")
+                self.assertIsNone(payment.memo)
+                for order in ("date", "amount"):
+                    donors = self.client.get(url_for("payments.donors", order=order))
+                    self.assertNotIn(b"Private Donor", donors.data)
+
+    def _check_stale_memo_edit(self, visibility, can_contact):
+        payment = Payment(first_name="Private", last_name="Donor", email="test@example.org", amount=12,
+                          is_donation=True, anonymous=False, can_contact=True,
+                          editor_name=self.admin_user.name, editor_id=self.admin_user.id)
+        db.session.add(payment)
+        db.session.commit()
+        url, stale = self._donation_edit_data(payment)
+        self._edit_donation(payment, visibility=visibility, can_contact="y" if can_contact else None, memo="First tab")
+
+        response = self.client.post(url, data=stale)
+        url, reviewed = self._donation_edit_data(payment, response)
+        form = self.get_context_variable("form")
+        self.assertTrue(form.visibility.errors)
+        self.assertEqual(form.visibility.data, visibility)
+        self.assertIs(form.can_contact.data, can_contact)
+        self.assertIn(f'name="original_visibility" value="{visibility}"', response.text)
+        db.session.refresh(payment)
+        self.assertEqual((payment.visibility, payment.memo), (visibility, "First tab"))
+        self.assertIs(payment.can_contact, can_contact)
+
+        # Resubmit the preferences shown after the conflict with the pending memo.
+        self.assertStatus(self.client.post(url, data=reviewed), 302)
+        db.session.refresh(payment)
+        self.assertEqual((payment.visibility, payment.memo), (visibility, "Edited memo"))
+        self.assertIs(payment.can_contact, can_contact)
+
+    def test_stale_memo_edit_cannot_reverse_a_privacy_change(self):
+        self._check_stale_memo_edit("username", can_contact=True)
+        logout_user()
+        for order in ("date", "amount"):
+            donors = self.client.get(url_for("payments.donors", order=order))
+            self.assertIn(b"/user/admin_user", donors.data)
+            self.assertNotIn(b"Private Donor", donors.data)
+
+    def test_stale_memo_edit_cannot_restore_contact_consent(self):
+        for visibility in ("public", "username"):
+            with self.subTest(visibility=visibility):
+                self._check_stale_memo_edit(visibility, can_contact=False)
+
+    def test_stale_editor_cannot_replace_new_credit(self):
+        payment = Payment(first_name="Private", last_name="Donor", email="test@example.org", amount=12,
+                          is_donation=True, anonymous=True, show_username_only=True,
+                          editor_name=self.admin_user.name, editor_id=self.admin_user.id)
+        other = User.add(name="river", password=None, unconfirmed_email="river@example.org")
+        db.session.add(payment)
+        db.session.commit()
+        url, stale = self._donation_edit_data(payment)
+        self._edit_donation(payment, editor_name=other.name)
+        self.assert200(self.client.post(url, data=stale))
+        form = self.get_context_variable("form")
+        self.assertTrue(form.visibility.errors)
+        self.assertEqual(form.editor_name.data, other.name)
+        db.session.refresh(payment)
+        self.assertEqual(payment.editor_id, other.id)
+
+    def test_payment_edit_rejects_old_anonymous_checkbox(self):
+        payment = Payment(first_name="Public", last_name="Donor", email="test@example.org", amount=12,
+                          is_donation=True, anonymous=False)
+        db.session.add(payment)
+        db.session.commit()
+        url, data = self._donation_edit_data(payment)
+        del data["visibility"]
+        data["anonymous"] = "y"
+        response = self.client.post(url, data=data)
+        self.assert200(response)
+        self.assertTrue(self.get_context_variable("form").visibility.errors)
+        db.session.refresh(payment)
+        self.assertIsNone(payment.memo)
+
+    def test_payment_edit_preserves_donor_visibility(self):
+        # Stripe stores the complete billing name in first_name.
+        payment = Payment(first_name="Private Donor", last_name="", email="test@example.org", amount=12,
+                          is_donation=True, anonymous=True, show_username_only=True, payment_method="stripe",
+                          editor_id=self.admin_user.id, editor_name=self.admin_user.name)
+        db.session.add(payment)
+        db.session.commit()
+        details = self.client.get(url_for("payment_model.details_view", id=payment.id))
+        self.assertIn(b"Username only", details.data)
+        self._edit_donation(payment)
+        self.assertEqual(payment.memo, "Edited memo")
+        self.assertEqual((payment.first_name, payment.last_name), ("Private Donor", ""))
+        self.assertIs(payment.anonymous, True)
+        self.assertIs(payment.show_username_only, True)
+        self.assertEqual(payment.editor_id, self.admin_user.id)
+
+        other = User.add(name="river", password=None, unconfirmed_email="river@example.org")
+        db.session.commit()
+        self._edit_donation(payment, editor_name=" river ")
+        self.assertEqual(payment.editor_id, other.id)
+        self.assertEqual(payment.editor_name, "river")
+        self._edit_donation(payment, visibility="anonymous")
+        self.assertIs(payment.anonymous, True)
+        self.assertIs(payment.show_username_only, False)
+        self._edit_donation(payment, visibility="username")
+        self.assertIs(payment.anonymous, True)
+        self.assertIs(payment.show_username_only, True)
+        self._edit_donation(payment, visibility="public")
+        self.assertIs(payment.anonymous, False)
+        self.assertIs(payment.show_username_only, False)
+
+        paypal = Payment(first_name="Other", last_name="Donor", email="test@example.org",
+                         is_donation=True, amount=12, payment_method="paypal")
+        db.session.add(paypal)
+        db.session.commit()
+        self.assert200(self.client.get(url_for("payment_model.edit_view", id=paypal.id)))
+        self.assertTrue(self.get_context_variable("form").last_name.flags.required)
+
+    def test_anonymizing_a_donation_keeps_reminder_credit_after_a_rename(self):
+        donor = self.create_user()
+        old_name = donor.name
+        payment = Payment(first_name="Private", last_name="Donor", email="test@example.org", amount=12,
+                          is_donation=True, anonymous=True, show_username_only=True,
+                          editor_id=donor.id, editor_name=old_name)
+        db.session.add(payment)
+        db.session.commit()
+
+        self.assertStatus(self._edit_username(donor, "brook"), 302)
+        self.assertEqual(Payment.get_nag_days("brook")[0], 0)
+        self._edit_donation(payment, visibility="anonymous")
+        self.assertEqual(payment.visibility, "anonymous")
+        self.assertEqual(payment.editor_id, donor.id)
+        self.assertEqual(Payment.get_nag_days("brook")[0], 0)
+        self.assertEqual(Payment.get_nag_days(old_name)[0], -1)
+
+    def test_payment_edit_preserves_legacy_null_visibility(self):
+        payment = Payment(first_name="Earlier", last_name="Donor", email="test@example.org", amount=10,
+                          is_donation=True, anonymous=None, editor_name="")
+        db.session.add(payment)
+        db.session.commit()
+        self._edit_donation(payment)
+        self.assertEqual(payment.memo, "Edited memo")
+        self.assertIsNone(payment.anonymous)
+        self.assertIs(payment.show_username_only, False)
 
     def test_supportersview_index_unauthenticated(self):
         logout_user()

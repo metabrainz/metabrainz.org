@@ -1,8 +1,10 @@
-from flask import Blueprint, request, current_app, redirect, url_for, jsonify
+from flask import Blueprint, request, current_app, redirect, url_for, jsonify, render_template
 from flask_login import current_user
+from requests.exceptions import RequestException
 
 from metabrainz.model import Payment
 from metabrainz.model.payment import StripeChargeNotReadyError
+from metabrainz.payments import lookup_editor_id
 from metabrainz.payments.forms import DonationForm, PaymentForm
 import stripe
 
@@ -22,6 +24,12 @@ def pay():
         form = PaymentForm()
 
     if not form.validate():
+        if is_donation and "csrf_token" not in form.errors and (form.visibility.errors or form.editor.errors):
+            # A stale or ambiguous POST must not preselect the first submitted option.
+            if form.visibility.errors:
+                form.visibility.data = None
+            form.anonymous.data = "yes"
+            return render_template("payments/donate.html", form=form), 400
         return redirect(url_for("payments.error", is_donation=is_donation))
 
     is_recurring = form.recurring.data
@@ -36,7 +44,19 @@ def pay():
     }
     if is_donation:  # Using DonationForm
         charge_metadata["editor"] = form.editor.data
-        charge_metadata["anonymous"] = form.anonymous.data
+        charge_metadata["anonymous"] = form.visibility.data != "public"
+        if form.visibility.data == "username":
+            try:
+                editor_id = lookup_editor_id(form.editor.data)
+            except (RequestException, ValueError):
+                current_app.logger.warning("MusicBrainz editor lookup failed before Stripe checkout")
+                return render_template("payments/donate.html", form=form, editor_error="unavailable"), 503
+            # A name may have changed owners since the browser's check.
+            checked_ids = form.editor_id.raw_data
+            if editor_id is None or (checked_ids and checked_ids != [str(editor_id)]):
+                return render_template("payments/donate.html", form=form, editor_error="missing"), 400
+            charge_metadata["show_username_only"] = True
+            charge_metadata["editor_id"] = str(editor_id)
         charge_metadata["can_contact"] = form.can_contact.data
         description = "Donation to the MetaBrainz Foundation"
     else:  # Using PaymentForm

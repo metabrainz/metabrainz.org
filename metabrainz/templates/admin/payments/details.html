@@ -137,12 +137,14 @@
             {% endif %}
           </dd>
 
-          <dt class="col-sm-4">Anonymous:</dt>
+          <dt class="col-sm-4">Donor list:</dt>
           <dd class="col-sm-8">
-            {% if model.anonymous %}
-              <span class="badge bg-warning">Yes</span>
+            {% if model.show_username_only %}
+              <span class="badge bg-info">Username only</span>
+            {% elif model.anonymous %}
+              <span class="badge bg-warning">Anonymous</span>
             {% else %}
-              <span class="badge bg-secondary">No</span>
+              <span class="badge bg-secondary">Billing name and optional username</span>
             {% endif %}
           </dd>
         </dl>

@@ -68,9 +68,34 @@
           </div>
         </div>
 
+        <div class="form-group">
+          <div class="col-sm-offset-3 col-sm-6">
+            <fieldset aria-describedby="visibility-error">
+              <legend class="h4">{{ _('How should we list this donation?') }}</legend>
+              {% for option in form.visibility %}
+                <div class="radio">
+                  <label>{{ option(required=true) }} {{ _(option.label.text) }}</label>
+                </div>
+              {% endfor %}
+              <div id="visibility-error" class="text-danger" role="alert"{% if not form.visibility.errors %} hidden{% endif %}>
+                {{ form.visibility.errors[0] if form.visibility.errors else _('Choose how to appear on the donor list.') }}
+              </div>
+            </fieldset>
+          </div>
+        </div>
+
         <div id="input-editor-fg" class="form-group">
           <div class="col-sm-offset-3 col-sm-6">
-            {{ form.editor(id="input-editor", class="form-control", placeholder=_('MusicBrainz username'), data_toggle="tooltip", data_placement="bottom") | safe }}
+            <label for="input-editor">{{ _('MusicBrainz username') }}</label>
+            {{ form.editor(id="input-editor", class="form-control", aria_describedby="editor-help editor-status") }}
+            <small id="editor-help" class="help-block">
+              {{ _('Enter your username to stop donation reminders in Picard and MusicBrainz, even if you donate anonymously.') }}
+            </small>
+            <div id="editor-status" role="status" aria-live="polite">{{ form.editor.errors[0] if form.editor.errors }}</div>
+            <div id="editor-actions" hidden>
+              <button type="button" id="retry-editor" class="btn btn-default">{{ _('Retry') }}</button>
+              <button type="button" id="donate-anonymously" class="btn btn-link">{{ _('Donate anonymously') }}</button>
+            </div>
           </div>
         </div>
 
@@ -84,43 +109,34 @@
               </label>
             </div>
           </div>
-          <div class="col-sm-offset-3 col-sm-6">
-            <div class="checkbox">
-              <label>
-                {{ form.anonymous(id="anonymous-flag") | safe }}
-                {{ _('I would like this donation to be anonymous') }}
-                <br /><small>{{ _('Your name and username won\'t appear in the donors list') }}</small>
-              </label>
-            </div>
-          </div>
         </div>
 
         <div id="buttons" class="form-group">
           <div class="col-sm-offset-3 col-sm-6">
             <button id="btn-stripe" type="button" class="btn">{{ _('Donate with Credit Card') }}</button>
             <button id="btn-paypal" type="button" class="btn">
-              <img src="{{ url_for('static', filename='img/payments/paypal.svg') }}" />
+              <img src="{{ url_for('static', filename='img/payments/paypal.svg') }}" alt="{{ _('Donate with PayPal') }}" />
             </button>
           </div>
         </div>
 
       </form>
-
+      <p id="checkout-status" class="panel-body" role="status" hidden>
+        {{ _('Opening checkout…') }}
+        <a href="{{ url_for('payments.donate') }}">{{ _('Return to the donation form') }}</a>
+      </p>
     </div>
 
     <p>
       <small>
-        {{ _('Your billing name and (if provided) your username will be listed
-        in our donors list unless you make your donation anonymous.') }}
+        {{ _('Your choice applies to this donation and its monthly renewals. It does not change earlier entries on the donor list.') }}
       </small>
     </p>
 
     <p>
       <small>
-        {{ _('The personal information provided to the MetaBrainz Foundation during the
-        donation process will not be shared with anyone. For more information,
-        please take a look at our <a href="%(privacy_policy_url)s">
-        privacy policy</a>.', privacy_policy_url=url_for('index.privacy_policy')) }}
+        {{ _('We keep your billing details for our records. For more information, see our
+        <a href="%(privacy_policy_url)s">privacy policy</a>.', privacy_policy_url=url_for('index.privacy_policy')) }}
       </small>
     </p>
 
@@ -154,8 +170,11 @@
   <script>
     $(document).ready(function () {
 
-      var form = $("#payment-form");
-
+      const form = $('#payment-form');
+      const amount = $('#input-amount');
+      const editor = $('#input-editor');
+      const editorStatus = $('#editor-status');
+      const buttons = $('#btn-stripe, #btn-paypal');
       var CURRENCY = {
         // These must match form definitions.
         US_Dollar: {
@@ -168,44 +187,175 @@
         }
       };
 
-      //////////////////
-      // PAYMENT BUTTONS
-      //////////////////
-
-      var buttons = {
-        stripe: $('#btn-stripe'),
-        paypal: $('#btn-paypal')
+      const maxAmount = 900000;
+      const messages = {
+        checking: {{ _('Checking your MusicBrainz username…')|tojson }},
+        required: {{ _('Enter your MusicBrainz username.')|tojson }},
+        missing: {{ _('We could not find that MusicBrainz account. Please check the username.')|tojson }},
+        unavailable: {{ _('MusicBrainz is currently unavailable.')|tojson }},
+        found: {{ _('Your donation will be associated with this account.')|tojson }},
       };
+      let feedback = {};
+      let pending = null;
+      let checkout = null;
+      let pointerDown = false;
 
-      function setButtonsState(enabled) {
-        if (enabled === true) {
-          $.each(buttons, function( index, button ) {
-            button.removeAttr('disabled');
-          });
+      function visibility() {
+        return form.find('input[name=visibility]:checked').val();
+      }
 
-        } else { // Disabled
-          $.each(buttons, function( index, button ) {
-            button.attr('disabled', 'disabled');
-          });
+      function editorName() {
+        return editor.val().trim();
+      }
+
+      function showStatus(status) {
+        feedback = { status, name: editorName() };
+        const invalid = status === 'required' || status === 'missing';
+        editor[0].setCustomValidity(invalid ? messages[status] : '');
+        editor.attr('aria-invalid', invalid);
+        $('#input-editor-fg').toggleClass('has-error', invalid);
+        updateForm();
+      }
+
+      function cancelCheck() {
+        checkout = null;
+        const previous = pending;
+        pending = null;
+        if (previous) previous.abort();
+        showStatus(null);
+      }
+
+      function updateForm() {
+        const tooLarge = amount.val() > maxAmount;
+        $('#big-amount-info').toggle(tooLarge);
+        buttons.prop('disabled', form[0].inert || tooLarge);
+        $('#checkout-status').prop('hidden', !form[0].inert);
+        const mode = visibility();
+        const usernameOnly = mode === 'username';
+        editor.prop('required', usernameOnly);
+        if (mode) $('#visibility-error').prop('hidden', true);
+
+        // A result arriving between pointerdown and click must not move the target.
+        if (pointerDown) return;
+        const message = messages[feedback.status] || '';
+        // Avoid repeating the live announcement on unrelated form changes.
+        if (editorStatus.text() !== message) {
+          editorStatus.text(message)
+            .toggleClass('text-danger', ['required', 'missing', 'unavailable'].includes(feedback.status))
+            .toggleClass('text-success', feedback.status === 'found');
+        }
+        $('#editor-actions').prop('hidden', !usernameOnly || feedback.status !== 'unavailable');
+      }
+
+      form.on('pointerdown mousedown keydown', function (event) {
+        if (event.type !== 'keydown') pointerDown = true;
+        else if (event.key !== ' ') return;
+        // Cancel before release can change a field or activate a different provider.
+        if (!pending || !checkout) return;
+        const control = event.target.closest('input, label, button');
+        if (control && control.id !== 'btn-' + checkout.provider) cancelCheck();
+      });
+      // A tap generates mouse events after pointerup. Keep the target in place until then.
+      $(window).on('pointercancel mouseup click blur', function () {
+        if (pointerDown) {
+          pointerDown = false;
+          window.setTimeout(updateForm, 0);
+        }
+      });
+
+      function checkEditor() {
+        const name = editorName();
+        if (pending || !name) return;
+        showStatus('checking');
+        const request = $.ajax({
+          url: {{ url_for('payments.check_editor')|tojson }},
+          data: { q: name }, dataType: 'json', timeout: 10000, cache: false
+        });
+        pending = request;
+        request.always(function (result, status) {
+          if (pending !== request) return;
+          pending = null;
+          if (name !== editorName() || (checkout && checkout.snapshot !== form.serialize())) {
+            cancelCheck();
+            return;
+          }
+          if (status !== 'success' || !result || result.editor !== name ||
+              typeof result.found !== 'boolean' ||
+              (result.found && (!Number.isInteger(result.editor_id) || result.editor_id <= 0))) {
+            showStatus('unavailable');
+            if (checkout) {
+              if (visibility() === 'username') $('#retry-editor').trigger('focus');
+              else submitPayment(checkout.provider);
+            }
+          } else if (!result.found) {
+            showStatus('missing');
+            if (checkout) editor.trigger('focus');
+            checkout = null;
+          } else {
+            showStatus('found');
+            if (checkout) submitPayment(checkout.provider, result.editor_id);
+          }
+        });
+      }
+
+      form.on('input change', 'input', function () {
+        // Any edit cancels checkout. Passive feedback belongs to the trimmed name.
+        if ((pending && checkout) || editorName() !== feedback.name ||
+            (feedback.status === 'required' && visibility() !== 'username')) {
+          cancelCheck();
+        } else {
+          checkout = null;
+          updateForm();
+        }
+      });
+      editor.on('focusout', function (event) {
+        if (editorName() && !feedback.status && !$(event.relatedTarget).is('button')) {
+          checkEditor();
+        }
+      });
+
+      function startPayment(provider) {
+        if (form[0].inert || amount.val() > maxAmount) return;
+        if (!visibility()) {
+          $('#visibility-error').prop('hidden', false);
+          form.find('input[name=visibility]').first().trigger('focus');
+          return;
+        }
+        const name = editorName();
+        const usernameOnly = visibility() === 'username';
+        if (name !== feedback.name || (checkout && checkout.provider !== provider)) cancelCheck();
+        if (usernameOnly && !name) {
+          showStatus('required');
+          editor.trigger('focus');
+        } else if (feedback.status === 'missing') {
+          editor[0].reportValidity();
+        } else if (!name || (!usernameOnly && ['found', 'unavailable'].includes(feedback.status))) {
+          submitPayment(provider);
+        } else {
+          // Reuse an in-flight lookup, but recheck username-only credit at checkout.
+          checkout = { provider, snapshot: form.serialize() };
+          checkEditor();
         }
       }
 
-      ///////////////
-      // AMOUNT INPUT
-      ///////////////
-      var MAX_AMOUNT = 900000;
-      var amount = $("#input-amount");
-      var bigAmountInfo = $("#big-amount-info");
-      amount.on('input', function () {
-        var value = amount.val();
-        if (value > MAX_AMOUNT) {
-          bigAmountInfo.show();
-          setButtonsState(false);
-        } else {
-          bigAmountInfo.hide();
-          setButtonsState(true);
+      function submitPayment(provider, editorId) {
+        if (form[0].inert || amount.val() > maxAmount || !form[0].reportValidity()) return;
+        const mode = visibility();
+        if (!mode || (mode === 'username' && !editorId)) return;
+        // Freeze the submitted choice without disabling fields needed in the POST.
+        form[0].inert = true;
+        updateForm();
+        editor.val(editorName());
+        if (provider === 'stripe') {
+          form.find('input[name=anonymous]').prop('disabled', mode === 'public');
+          form.find('input[name=editor_id]').val(editorId || '').prop('disabled', mode !== 'username');
+          form.attr('action', {{ url_for('payments_stripe.pay', donation=True)|tojson }});
+          form[0].submit();
+          return;
         }
-      });
+
+        submitPayPal(mode, editorId);
+      }
 
       /////////////////
       // CURRENCY INPUT
@@ -221,118 +371,71 @@
         }
       });
 
-      ///////////////
-      // EDITOR INPUT
-      ///////////////
-      var editor = $("#input-editor");
-      var editorFormGroup = $("#input-editor-fg");
-
-      function setEditorTooltip(text, state) {
-        editor.tooltip('destroy');
-        editor.tooltip({title: text});
-        editorFormGroup.removeClass(function (index, css) {
-          return (css.match(/(^|\s)has-\S+/g) || []).join(' ');
-        });
-        if (editor !== null) {
-          editorFormGroup.addClass('has-' + state);
-        }
-      }
-
-      var defaultEditorTooltipText = "{{ _('Enter your MusicBrainz username to have Picard/MusicBrainz stop nagging you') }}";
-      setEditorTooltip(defaultEditorTooltipText, null);
-
-      editor.on('input', function () { setEditorTooltip(defaultEditorTooltipText, null); });
-      editor.change(function () {
-        var value = editor.val();
-        if (value.length == 0) {
-          setEditorTooltip(defaultEditorTooltipText, null);
+      function submitPayPal(mode, editorId) {
+        // Only send PayPal's fields. Keep the donation form intact for back navigation.
+        const recurring = $('#recurring-flag').is(':checked');
+        const fields = {
+          business: selectedCurrency.paypal_id,
+          currency_code: selectedCurrency.code,
+          charset: 'utf-8',
+          no_shipping: '2',
+          return: {{ url_for('payments.complete', is_donation=True, _external=True, _scheme=config.PREFERRED_URL_SCHEME)|tojson }},
+          cancel_return: {{ url_for('payments.cancelled', is_donation=True, _external=True, _scheme=config.PREFERRED_URL_SCHEME)|tojson }},
+          notify_url: {{ url_for('payments_paypal.ipn', _external=True, _scheme=config.PREFERRED_URL_SCHEME)|tojson }},
+          custom: editor.val(),
+          on0: 'contact', os0: $('#can-contact-flag').is(':checked') ? 'yes' : 'no',
+          on1: 'anonymous', os1: mode === 'public' ? 'no' : 'yes',
+          on3: 'is_donation', os3: 'yes',
+        };
+        // Subscription IPNs only guarantee two option pairs.
+        if (mode === 'username') fields.item_number = 'username-only-' + editorId;
+        if (recurring) {
+          Object.assign(fields, {
+            cmd: '_xclick-subscriptions', item_name: 'Recurring donation to the MetaBrainz Foundation',
+            a3: amount.val(), t3: 'M', p3: '1', src: '1', sra: '1',
+          });
         } else {
-          $.ajax({
-            url: "{{ url_for('payments.check_editor') }}",
-            data: {q: value},
-            dataType: "json",
-            success: function (response) {
-              if (response.error) {
-                setEditorTooltip("{{ _('MusicBrainz is currently unavailable.') }} " +
-                "{{ _('Please, make sure that your username is correct.') }}", 'warning');
-              } else if (response.found == true && response.editor == value) {
-                setEditorTooltip("{{ _('Your donation will be associated with this account.') }}", 'success');
-              } else {
-                setEditorTooltip("{{ _('We can\'t find this account. Please, make sure it\'s correct') }}", 'error');
-              }
-            }
+          Object.assign(fields, {
+            cmd: '_xclick', item_name: 'Donation to the MetaBrainz Foundation', amount: amount.val(),
           });
         }
+        const paypal = $('<form>', {
+          method: 'post',
+          action: {{ ('https://www.paypal.com/cgi-bin/webscr' if config.PAYMENT_PRODUCTION else 'https://www.sandbox.paypal.com/cgi-bin/webscr')|tojson }}
+        }).appendTo('body');
+        $.each(fields, function (name, value) {
+          $('<input>', { type: 'hidden', name, value }).appendTo(paypal);
+        });
+        paypal[0].submit();
+      }
+
+      $('#btn-stripe').on('click', function () { startPayment('stripe'); });
+      $('#btn-paypal').on('click', function () { startPayment('paypal'); });
+      $('#retry-editor').on('click', function () {
+        if (checkout && checkout.snapshot !== form.serialize()) checkout = null;
+        checkEditor();
       });
-
-
-      ///////////
-      // PAYMENTS
-      ///////////
-
-      // Stripe
-      buttons.stripe.on('click', function(e) {
-        setButtonsState(false);
-        e.preventDefault();
-        form.attr("action", "{{ url_for('payments_stripe.pay', donation=True) }}");
-        form.submit();
+      $('#donate-anonymously').on('click', function () {
+        form.find('input[name=visibility][value=anonymous]').prop('checked', true).trigger('change').trigger('focus');
       });
-
-      // PayPal
-      buttons.paypal.on('click', function(e) {
-        setButtonsState(false);
-        {% if config.PAYMENT_PRODUCTION %}
-          form.attr("action", "https://www.paypal.com/cgi-bin/webscr");
-        {% else %}
-          form.attr("action", "https://www.sandbox.paypal.com/cgi-bin/webscr");
-        {% endif %}
-
-        {# Info about variables can be found at https://developer.paypal.com/docs/classic/paypal-payments-standard/integration-guide/Appx_websitestandard_htmlvariables/ #}
-
-        $('<input>').attr({type: 'hidden', name: 'business', value: selectedCurrency.paypal_id}).appendTo(form);
-        $('<input>').attr({type: 'hidden', name: 'no_shipping', value: '2'}).appendTo(form);
-        $('<input>').attr({type: 'hidden', name: 'return', value: '{{ url_for('payments.complete', is_donation=True, _external=True, _scheme=config.PREFERRED_URL_SCHEME) }}'}).appendTo(form);
-        $('<input>').attr({type: 'hidden', name: 'cancel_return', value: '{{ url_for('payments.cancelled', is_donation=True, _external=True, _scheme=config.PREFERRED_URL_SCHEME) }}'}).appendTo(form);
-        $('<input>').attr({type: 'hidden', name: 'notify_url', value: '{{ url_for('payments_paypal.ipn', _external=True, _scheme=config.PREFERRED_URL_SCHEME) }}'}).appendTo(form);
-        $('<input>').attr({type: 'hidden', name: 'currency_code', value: selectedCurrency.code}).appendTo(form);
-
-        if ($('#recurring-flag').is(":checked")) { // Recurring donations
-          $('<input>').attr({type: 'hidden', name: 'cmd', value: '_xclick-subscriptions'}).appendTo(form);
-          $('<input>').attr({type: 'hidden', name: 'item_name', value: 'Recurring donation to the MetaBrainz Foundation'}).appendTo(form);
-          $('<input>').attr({type: 'hidden', name: 't3', value: 'M'}).appendTo(form); {# units of duration ('M' is month) #}
-          $('<input>').attr({type: 'hidden', name: 'p3', value: '1'}).appendTo(form); {# subscription duration #}
-          $('<input>').attr({type: 'hidden', name: 'src', value: '1'}).appendTo(form); {# recurring payments #}
-          $('<input>').attr({type: 'hidden', name: 'sra', value: '1'}).appendTo(form); {# reattempt on failure #}
-
-        } else {  // One-time donation
-          $('<input>').attr({type: 'hidden', name: 'cmd', value: '_xclick'}).appendTo(form);
-          $('<input>').attr({type: 'hidden', name: 'item_name', value: 'Donation to the MetaBrainz Foundation'}).appendTo(form);
-        }
-
-        {# Reconfiguring inputs for PayPal #}
-        if ($('#recurring-flag').is(":checked")) { // Recurring donations
-          amount.attr('name', 'a3');
-        } else {  // One-time donation
-          amount.attr('name', 'amount');
-        }
-
-        editor.attr('name', 'custom');
-
-        $('<input>').attr({type: 'hidden', name: 'on3', value: 'is_donation'}).appendTo(form);
-        $('<input>').attr({type: 'hidden', name: 'os3', value: 'yes'}).appendTo(form);
-
-        $('<input>').attr({type: 'hidden', name: 'on0', value: 'contact'}).appendTo(form);
-        $("#can-contact-flag").attr('name', 'os0');
-        $("#can-contact-flag").attr('value', 'yes'); {# Boolean values are compared to 'yes' in IPN processor. #}
-
-        $('<input>').attr({type: 'hidden', name: 'on1', value: 'anonymous'}).appendTo(form);
-        $("#anonymous-flag").attr('name', 'os1');
-        $("#anonymous-flag").attr('value', 'yes'); {# Boolean values are compared to 'yes' in IPN processor. #}
-
-        form.submit();
-        return false;
+      $(window).on('pagehide', cancelCheck);
+      $(window).on('pageshow', function () {
+        form[0].inert = false;
+        updateForm();
       });
-
+      updateForm();
+      {% if editor_error %}
+        showStatus({{ editor_error|tojson }});
+        if (feedback.status === 'unavailable') checkout = { provider: 'stripe', snapshot: form.serialize() };
+        editor.trigger('focus');
+      {% elif form.visibility.errors %}
+        form.find('input[name=visibility]').first().trigger('focus');
+      {% elif form.editor.errors %}
+        showStatus('required');
+        editor.trigger('focus');
+      {% else %}
+        checkEditor();
+      {% endif %}
     });
   </script>
 {% endblock %}
