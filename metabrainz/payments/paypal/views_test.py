@@ -1,3 +1,6 @@
+from unittest.mock import patch
+from urllib.parse import urlencode
+
 from metabrainz.testing import FlaskTestCase
 from metabrainz.model import db
 from metabrainz.model.payment import Payment
@@ -25,7 +28,39 @@ class FakeRequests(object):
 class DonationsPayPalViewsTestCase(FlaskTestCase):
     def setUp(self):
         super(DonationsPayPalViewsTestCase, self).setUp()
-        views.requests = FakeRequests()
+        self.enterContext(patch.object(views, "requests", FakeRequests()))
+
+    @patch("metabrainz.model.payment.send_receipt")
+    def test_username_only_ipn_and_renewal(self, send_receipt):
+        user = User.add(name="Zoë & +", password=None, unconfirmed_email="zoe@example.org")
+        db.session.flush()
+        data = {
+            "first_name": "Private", "last_name": "Donor", "payer_email": "donor@example.org",
+            "custom": user.name, "item_number": f"username-only-{user.id}",
+            "receiver_email": current_app.config["PAYPAL_ACCOUNT_IDS"]["USD"],
+            "business": "donations@metabrainz.org", "payment_status": "Completed",
+            "mc_gross": "11", "mc_fee": "1", "mc_currency": "usd",
+            "option_name2": "anonymous", "option_selection2": "yes",
+            "option_name1": "contact", "option_selection1": "no",
+        }
+        with patch.object(views.requests, "post", return_value=FakeResponse("VERIFIED")) as verify:
+            for txn in ("initial", "initial", "renewal"):
+                body = urlencode(dict(data, txn_id=txn, txn_type="subscr_payment")).encode()
+                self.assert200(self.client.post(url_for("payments_paypal.ipn"), data=body,
+                                                content_type="application/x-www-form-urlencoded"))
+                self.assertEqual(verify.call_args.kwargs["data"], b"cmd=_notify-validate&" + body)
+        self.assertEqual(send_receipt.call_count, 2)
+        self.assertEqual(send_receipt.call_args.kwargs["name"], "Private Donor")
+        self.assertEqual(Payment.query.count(), 2)
+        for payment in Payment.query.all():
+            self.assertIs(payment.anonymous, True)
+            self.assertIs(payment.show_username_only, True)
+            self.assertIs(payment.can_contact, False)
+            self.assertEqual(payment.editor_id, user.id)
+        count, totals = Payment.get_biggest_donations()
+        self.assertEqual(count, 1)
+        self.assertEqual(totals[0].amount, 20)
+        self.assertEqual(Payment.get_nag_days(user.name)[0], 0)
 
     def test_paypal_ipn_donation(self):
         ipn_data = {

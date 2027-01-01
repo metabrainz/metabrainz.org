@@ -2,6 +2,14 @@
 
 {% block title %}{{ _('Donations') }} - MetaBrainz Foundation{% endblock %}
 
+{% macro editor_link(name) -%}
+  {% if name in ('.', '..') -%}
+    {{ name }}
+  {%- else -%}
+    <a href="{{ config.MUSICBRAINZ_BASE_URL }}user/{{ name|urlencode|replace('/', '%2F') }}">{{ name }}</a>
+  {%- endif %}
+{%- endmacro %}
+
 {% block content %}
   <h1 class="page-title">{{ _('Donors') }}</h1>
 
@@ -33,17 +41,20 @@
         <tr>
           <td>{{ donation.payment_date|datetime }}</td>
           <td>
-            {% if donation.anonymous %}
-              (anonymous)
+            {% if donation.public_editor_id and donation.editor_name %}
+              {{ editor_link(donation.editor_name) }}
+            {% elif donation.anonymous %}
+              {{ _('(anonymous)') }}
             {% else %}
               {{ donation.first_name }} {{ donation.last_name }}
               {% if donation.editor_name %}
-                (<a href="{{ config.MUSICBRAINZ_BASE_URL }}user/{{ donation.editor_name }}">{{ donation.editor_name }}</a>)
+                ({{ editor_link(donation.editor_name) }})
               {% endif %}
             {% endif %}
           </td>
-          <td>{{ donation.amount|string + ' ' + donation.currency|upper }}</td>
-          <td>{{ donation.fee|string + ' ' + donation.currency|upper if donation.fee else '-' }}</td>
+          {% set currency = ' ' + donation.currency|upper if donation.currency else '' %}
+          <td>{{ donation.amount }}{{ currency }}</td>
+          <td>{{ donation.fee|string + currency if donation.fee else '-' }}</td>
         </tr>
       {% endfor %}
       </tbody>

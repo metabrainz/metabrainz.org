@@ -49,12 +49,18 @@ def copy_row_ids():
         WHERE lower(s.musicbrainz_id) = lower(t.musicbrainz_id)
     """
 
-    payment_fetch_query = "SELECT DISTINCT editor_name FROM payment WHERE editor_name IS NOT NULL AND editor_id IS NULL"
+    # A legacy name match must never replace a verified account or restore
+    # username-only credit that lost its account.
+    payment_fetch_query = """
+        SELECT DISTINCT editor_name FROM payment
+         WHERE editor_name IS NOT NULL AND editor_id IS NULL AND NOT show_username_only
+    """
     payment_update_query = """
         UPDATE payment p
            SET editor_id = t.musicbrainz_row_id
           FROM (VALUES %s) AS t(musicbrainz_row_id, musicbrainz_id)
          WHERE lower(p.editor_name) = lower(t.musicbrainz_id)
+           AND p.editor_id IS NULL AND NOT p.show_username_only
     """
 
     copy_row_ids_for_table("supporter", supporter_fetch_query, supporter_update_query)

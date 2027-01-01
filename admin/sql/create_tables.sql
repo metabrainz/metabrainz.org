@@ -138,6 +138,10 @@ CREATE TABLE payment (
   editor_id        INTEGER,
   can_contact      BOOLEAN,
   anonymous        BOOLEAN,
+  show_username_only BOOLEAN NOT NULL DEFAULT FALSE,
+  CONSTRAINT payment_username_only_check CHECK (
+    NOT show_username_only OR (is_donation IS TRUE AND anonymous IS TRUE)
+  ),
   address_street   CHARACTER VARYING,
   address_city     CHARACTER VARYING,
   address_state    CHARACTER VARYING,

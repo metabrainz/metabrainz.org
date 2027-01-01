@@ -24,6 +24,9 @@
 {% block body %}
   <form action="" method="POST" role="form" class="admin-form" enctype="multipart/form-data">
     {{ form.csrf_token }}
+    <input type="hidden" name="original_visibility" value="{{ form.visibility.object_data }}">
+    <input type="hidden" name="original_editor" value="{{ form.editor_name.object_data or '' }}">
+    <input type="hidden" name="original_can_contact" value="{{ 'yes' if form.can_contact.object_data else 'no' }}">
 
     <div class="admin-card">
       <div class="row">
@@ -198,13 +201,10 @@
           </div>
 
           <div class="mb-3">
-            <div class="form-check">
-              {{ form.anonymous(class="form-check-input") }}
-              {{ form.anonymous.label(class="form-check-label") }}
-            </div>
-            <small class="form-text text-muted">This donor wishes to remain anonymous</small>
-            {% if form.anonymous.errors %}
-              <div class="text-danger">{{ form.anonymous.errors[0] }}</div>
+            {{ form.visibility.label(class="form-label") }}
+            {{ form.visibility(class="form-select") }}
+            {% if form.visibility.errors %}
+              <div class="text-danger">{{ form.visibility.errors[0] }}</div>
             {% endif %}
           </div>
         </div>

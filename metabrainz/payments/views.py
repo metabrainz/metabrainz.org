@@ -7,13 +7,12 @@ from flask_babel import gettext
 from flask_login import current_user
 from werkzeug.datastructures import MultiDict
 
-from metabrainz.payments import SUPPORTED_CURRENCIES, Currency
+from metabrainz.payments import SUPPORTED_CURRENCIES, lookup_editor_id
 from metabrainz.model.payment import Payment
 from metabrainz.payments.forms import DonationForm, PaymentForm
 from metabrainz import flash
 from metabrainz.decorators import crossdomain
 from math import ceil
-import requests
 from requests.exceptions import RequestException
 from werkzeug.exceptions import BadRequest
 
@@ -99,7 +98,7 @@ def donors():
 
     last_page = int(ceil(count / limit))
     if last_page != 0 and page > last_page:
-        return redirect(url_for('.donors', page=last_page))
+        return redirect(url_for('.donors', order=order, page=last_page))
 
     return render_template('payments/donors.html', donations=donations,
                            page=page, last_page=last_page, order=order)
@@ -138,22 +137,11 @@ def check_editor():
     editor = editor.strip()
 
     try:
-        resp = requests.get(current_app.config['MUSICBRAINZ_BASE_URL'] +
-                            'ws/js/editor/?q=' + editor).json()
-    except RequestException as e:
-        return jsonify({'error': e})
-
-    found = False
-    for item in resp:
-        if 'name' in item:
-            if item['name'].lower() == editor.lower():
-                found = True
-                break
-
-    return jsonify({
-        'editor': editor,
-        'found': found,
-    })
+        editor_id = lookup_editor_id(editor)
+    except (RequestException, ValueError):
+        current_app.logger.warning("MusicBrainz editor lookup failed")
+        return jsonify({"error": "MusicBrainz is unavailable."}), 503
+    return jsonify(editor=editor, found=editor_id is not None, editor_id=editor_id)
 
 
 # PAYMENT RESULTS
